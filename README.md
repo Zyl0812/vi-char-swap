@@ -1,123 +1,110 @@
-# Mandy Love
+# VI Character Swap (`vi-char-swap`)
 
-**Play the whole game as Mandy, in place of Lucia**: gameplay, missions and cutscenes. One file, no menu, nothing to set up.
+一个面向 Xbox Series X `1.0.2.1` 版本运行环境的**双主角全量剧情角色替换 Mod**（基于 [Cosatal/Mandy-love](https://github.com/Cosatal/Mandy-love) 与 [Sweet-Victory/protagonist-swap-mod](https://github.com/Sweet-Victory/protagonist-swap-mod) 二次开发）。
 
-*Français plus bas.*
-
-Mandy Love is a Mandy-only build of the [Protagonist Swap Mod](https://github.com/Sweet-Victory/protagonist-swap-mod) alpha 2.0 by Sweet-Victory. All the hard work (the hooks that dress Lucia as another character, Swap places) is theirs; this build keeps only Mandy and starts with her on.
-
-**Works with:** the Xbox version of the game, **1.0.2.1** only, on any runner:
-
-| Runner | How it loads |
-|---|---|
-| **Any runner with [VISE](https://github.com/letilav0/VISE)** (VIctory, ReVIctory, Vesper, LARPSLOP, Foxhound, OceanDrive, Ignition, CNF, LarpCity, GIMZZY/Causeway, Darner...) | `mandy-love.asi` in VISE's `plugins` folder |
-| **larp runners** (LarpCity, CNF, GIMZZY/Causeway, larp-amd...) | `winmm.dll` next to `larp.exe` |
-| **Darner** | `mandy-love.dll` in Darner's `mods` folder |
-
-The mod finds the game in memory by itself, so it does not depend on the runner. No game files are included; you need your own copy.
-
-## What it does
-
-- **Lucia is Mandy** everywhere the game shows Lucia: in the world, in missions, in cutscenes. Mandy keeps Lucia's moves, phone and missions.
-- **Swap places is on:** in the scenes where Mandy appears as herself, the game shows Lucia in her place, so Mandy is never there twice.
-- **Mandy in Lucia's clothes:** Mandy wears the outfits the game gives Lucia (the save's, the story's: the orange jumpsuit in prison...), in game and in cutscenes, with her own face, hair and body. Which pieces are clothes comes from the Z-ROX item tables (KLVS and Z-ROX), as in the Modmee Character Editor.
-- **`=`: naked.** Press `=` in game to take Mandy's clothes off, again to put her outfit back on (as the Modmee Character Editor's Naked switch, with the Z-ROX tables).
-- **Jason stays Jason.**
-- **No menu, no list.** The original mod's F5 menu and its 312 characters are gone.
-- Voices stay as they are.
-
-## Install
-
-1. Download this repository (green **Code** button, **Download ZIP**) and unzip it.
-2. Drag your runner's folder (the one with its exe, or its `bin` folder) onto **`Install.cmd`**. Or double-click it and paste the folder's path. It picks the way in by itself: VISE first if it is installed there, else `larp.exe`, else `darner.exe`.
-3. Start the game as usual and load your save.
-4. **Save, then load that save once.** After the change, the game's wardrobe only dresses Mandy after one load.
-
-**By hand** (`mod\winmm.dll` and `mod\mandy-love.asi` are the same file under two names):
-
-- **VISE:** copy `mod\mandy-love.asi` into the `plugins` folder next to `vise_core.dll`.
-- **larp:** copy `mod\winmm.dll` next to `larp.exe` (in `bin\` for CNF and LarpCity).
-- **Darner:** copy `mod\mandy-love.asi` into `%LOCALAPPDATA%\darner\mods` and rename it `mandy-love.dll`.
-- **Another runner without VISE:** install [VISE](https://github.com/letilav0/VISE) into it first, then use the VISE way.
-
-Installed twice (as `winmm.dll` and as a VISE plugin, say), only the first copy runs; the log says so. `protagonist-swap.ini` and `protagonist-swap.log` are next to the copy that runs.
-
-Only one mod can sit next to `larp.exe` as `winmm.dll`. Do not use it with the full Protagonist Swap Mod, The Vicky Mod or Menyoo's "Wear Appearance Mode": they change the same things.
-
-## Settings (optional)
-
-At the first start the mod writes `protagonist-swap.ini` next to its own file (`winmm.dll`, `mandy-love.asi` or `mandy-love.dll`). It is read again every second while the game runs: edit, save, it applies.
-
-| Line | What it does |
-|---|---|
-| `lucia_look = 0` | Mandy's own outfit, from `0` to `8`. |
-| `wardrobe = on` | `on`: the game's wardrobe, barber and shops dress Mandy. `off`: she always wears the outfit above. |
-| `lucia_clothes = on` | `on`: Lucia's own outfits go on Mandy, clothes only (needs `wardrobe = on`). `off`: Mandy's own outfit in their place. |
-| `swap_places = on` | `off`: Mandy's own story scenes show her twice. |
-| `mod = on` | `off`: Lucia is Lucia again. |
-
-## Removing the mod
-
-A save made as Mandy keeps her clothes as Lucia's outfit. Before deleting the file:
-
-1. Set `mod = off` in `protagonist-swap.ini`.
-2. Save the game, then load that save once.
-3. Play as Lucia and as Jason once each, then save again and quit.
-4. Delete the mod's file (`winmm.dll`, `mandy-love.asi` or `mandy-love.dll`) and `protagonist-swap.ini`.
-
-## Problems
-
-Send `protagonist-swap.log` (next to the mod's file). A good start says:
-
-```
-Protagonist Swap alpha 2.0 (Mandy-only build: Mandy in place of Lucia, no menu) loaded as winmm.dll
-game found at 0x... (game_scarlett_master.exe 1.0.2.1)
-5 hooks placed (dress, build, repeat filter, session, every frame)
-```
-
-As a VISE plugin, the first line is `loaded by VISE as a plugin`, then `... loaded from a mods folder`.
-
-Tested so far, on LarpCity v1.2.4 (NVIDIA): as `winmm.dll`, Mandy in place of Lucia in game; as a VISE 0.3.1 plugin, it loads and places its hooks. Other runners: tell us. The upstream mod's known issues apply too: see its [README](https://github.com/Sweet-Victory/protagonist-swap-mod#known-issues).
-
-## Build from source
-
-```
-cd source
-cargo build --release
-```
-
-The output `source\target\release\protagonist_swap.dll` is `mod\winmm.dll` and `mod\mandy-love.asi`. What changed from upstream is listed in `source\README.txt`.
-
-## Licence and credits
-
-GPL-3.0-or-later (see `LICENSE`), like the mod it comes from. The complete source is in `source\`.
-
-- **Protagonist Swap Mod** by [Sweet-Victory](https://github.com/Sweet-Victory/protagonist-swap-mod): everything this mod does.
-- Its hook mechanism is ported from Darner (`callhook`, by TrustNo1 and Darner's contributors).
-- Model keys from Menyoo DX12 3.1.0's names.json (MIT).
-- **KLVS and Z-ROX**: the item tables in `source\src\zrox.rs` (which pieces are clothes and which are face, hair and body), GPL-3.0-or-later; see `source\NOTICE-Z-ROX.md`.
-- **[Modmee Character Editor](https://github.com/Modmee/modmee-character-editor)** (GPL-3.0): the way Lucia's clothes are put on another character, ported to Rust here.
+*English summary below.*
 
 ---
 
-## Français
+## 主要特性
 
-**Joue tout le jeu avec Mandy à la place de Lucia** : en jeu, en mission et dans les cinématiques. Un seul fichier, pas de menu, rien à régler.
+- **全部 312 个实测可用剧情角色 + 双主角互换（每人 314 项）**：
+  - 全部 312 个 `cs_*` 角色已直接对照游戏运行期 `CPedModelInfo +0x294` 与 `default_look` 表完成全量只读体检：100% 存在、100% 人类、100% 拥有独立预设服装；
+  - 精准男女分类（**84 名女性 / 228 名男性**，0 未分类）并标注每个角色的**真实预设服装套数**（如 `Andrea · 35套`、`Bae-Luxe · 23套`、`Cal · 45套`、`Raul · 45套`）。
+- **游戏内 `F11` 中文竖向滚动下拉栏**（手柄 `RB + 十字键右`）：
+  - 纯 Win32 GDI 无焦点透明浮窗，不干扰渲染管线、DLSS / 帧生成及运行器热键（已避开 `F5`/`F7`/`F9`/`F10`）；
+  - 顶部一键切换 `[露西娅]` / `[杰森]`，支持 `全部` / `推荐` / `女性` / `男性` / `多服装 (≥10套)` 分类、实时英文名/ID 搜索、鼠标滚轮与点击、`[` / `]` 切换预设服装编号；
+  - 仅在按 `Enter` / 点击确认时才切换模型，避免悬停误载与崩溃。
+- **暂停菜单「模组设置 → 角色替换」集成**：
+  - 若环境中存在 `bbc_mods.dll`（如 VISF / VICBBE 宿主），自动通过其 C-ABI SDK 在暂停菜单注册精简快捷设置页；
+  - Hook 链式挂载（支持兼容 `E9` / `FF 25` / `E8` 跳转），可与 `bbc_mods.dll` / VISF / VICBBE 共存。
+- **互换位置（`swap_places`）双向实时还原**：
+  - 剧情或场景中遇到当前扮演的 NPC 本人时，自动将其替换为主角外观防止同屏重影；
+  - 当把主角从 **A 切换到 B**、切回原主角或关闭 `swap_places` 时，自动把场上已变身为主角的 **A 实时还原回 A 原本的外观**。
+- **保留 Mandy Love 经典衣橱融合特性**：
+  - 同性别女性替换支持**露西娅衣物融合（`lucia_clothes`）**，保留新角色的脸与身体、直接穿戴存档/衣橱/剧情服装；跨性别替换自动禁用女装融合并清理旧发型缓存，防止跨角色部件串模；
+  - 游戏内按 **`=`** 键支持一键脱衣/穿衣（由 Z-ROX 物品分类表驱动）。
 
-C'est une version « Mandy seule » du [Protagonist Swap Mod](https://github.com/Sweet-Victory/protagonist-swap-mod) alpha 2.0 de Sweet-Victory. Tout le gros du travail est le leur ; cette version ne garde que Mandy et l'active d'office.
+---
 
-**Pour :** la version Xbox du jeu en **1.0.2.1**, sur n'importe quel runner : tous ceux qui ont [VISE](https://github.com/letilav0/VISE) (VIctory, ReVIctory, Vesper, LARPSLOP, CNF, LarpCity, Causeway, Darner...), les larp (`winmm.dll` à côté de `larp.exe`) et Darner (dossier `mods`). Aucun fichier du jeu n'est fourni.
+## 安装与使用
 
-**Installation**
+> 本仓库仅包含源码与构建脚本，**不包含任何二进制文件或游戏资产**。请从 **Releases** 下载 `vi-char-swap.asi`，或自行从源码编译。
 
-1. Télécharge ce dépôt (**Code**, **Download ZIP**) et décompresse-le.
-2. Glisse le dossier de ton runner (celui avec son exe, ou son dossier `bin`) sur **`Install.cmd`**. Il choisit tout seul : VISE s'il est installé, sinon `larp.exe`, sinon `darner.exe`. Un autre runner sans VISE : installe d'abord VISE dedans.
-3. Lance le jeu, charge ta save, **sauvegarde puis recharge une fois** pour que la garde-robe habille Mandy.
+| 运行器 | 放置位置 |
+| --- | --- |
+| **VODKA** | `mods\vi-char-swap.asi`（`vodka.exe` 同级 `mods\` 目录） |
+| **VISE 插件** | `plugins\vi-char-swap.asi`（`vise_core.dll` 同级 `plugins\` 目录） |
+| **larp** | 重命名为 `winmm.dll` 放到 `larp.exe` 同级目录 |
+| **Darner** | 重命名为 `vi-char-swap.dll` 放到 `%LOCALAPPDATA%\darner\mods\` |
 
-**Réglages** dans `protagonist-swap.ini`, à côté du fichier du mod (créé au premier lancement, relu chaque seconde) : `lucia_look` (tenue de Mandy, 0 à 8), `wardrobe` (on/off), `lucia_clothes` (on : Mandy porte les tenues de Lucia, combinaison de prison comprise, avec son visage et ses cheveux ; off : sa propre tenue), `swap_places` (on/off), `mod = off` pour retrouver Lucia. **`=`** en jeu : Mandy nue, encore `=` pour la rhabiller.
+也可以将运行器目录直接拖放到 [Install.cmd](Install.cmd) 上自动识别安装。
 
-**Désinstaller** : `mod = off`, sauvegarde, recharge, joue Lucia et Jason une fois chacun, sauvegarde, puis supprime le fichier du mod (`winmm.dll`, `mandy-love.asi` ou `mandy-love.dll`). Sinon ta save garde les vêtements de Mandy.
+### 游戏内操作
 
-**Un problème ?** Envoie `protagonist-swap.log`.
+- **`F11`**（手柄 `RB + 十字键右`）：打开/关闭 312 角色竖向滚动下拉栏；
+- **`Tab`**（或点击顶部标签）：切换编辑 `露西娅` / `杰森`；
+- **`←` / `→`**：切换分类标签（`全部` / `推荐` / `女性` / `男性` / `多服装`）；
+- **直接打字 `A-Z`**：实时模糊搜索；**`↑` / `↓` / 鼠标滚轮 / `PgUp` / `PgDn`** 滚动；**`Enter` / `A` / 鼠标左键** 确认切换；
+- **`[` / `]`**：切换所选角色自身的预设服装编号；
+- **`F2`**：切换到快捷开关页（总开关、互换位置、衣橱穿衣、改快捷键等）；
+- **`=`**：一键脱衣 / 穿衣；
+- 首次换角后建议**手动保存并重新读档一次**，让安全屋衣橱与服装系统完全同步。
 
-**Crédits** : Sweet-Victory (Protagonist Swap Mod), **KLVS et Z-ROX** (tables d'objets, GPL-3.0, voir `source\NOTICE-Z-ROX.md`), [Modmee Character Editor](https://github.com/Modmee/modmee-character-editor) (GPL-3.0), Darner (`callhook`), Menyoo (names.json).
+### 配置文件
+
+首次运行会在 DLL 同级自动生成 `protagonist-swap.ini`（游戏内修改实时生效并自动持久化），运行日志位于同级 `protagonist-swap.log`。
+
+---
+
+## 安全卸载（重要）
+
+若在替换状态下保存了存档，卸载前请按以下顺序操作，以免存档保留其他 NPC 的服装部件：
+
+1. 将 `mod = off`（可在 `F11 -> F2`、暂停菜单「模组设置」或 `protagonist-swap.ini` 中关闭）；
+2. 进游戏手动保存一次，再重新读取刚存的档；
+3. 分别切换露西娅和杰森各保存一次后退出游戏；
+4. 删除 `vi-char-swap.asi`（或 `winmm.dll` / `vi-char-swap.dll`）与 `protagonist-swap.ini`。
+
+---
+
+## 从源码构建
+
+需要 Rust 工具链（`msvc` target）：
+
+```powershell
+# 仅构建到 .\dist\vi-char-swap.asi
+.\build-and-deploy.ps1
+
+# 构建并部署到指定运行器 mods 目录
+.\build-and-deploy.ps1 -DeployTo "D:\Path\To\Runner\mods"
+
+# 运行单元测试
+cd source
+cargo test --lib
+```
+
+---
+
+## English Summary
+
+**VI Character Swap (`vi-char-swap`)** is a dual-protagonist character swap mod for game build `1.0.2.1`, forked from [Cosatal/Mandy-love](https://github.com/Cosatal/Mandy-love) and [Sweet-Victory/protagonist-swap-mod](https://github.com/Sweet-Victory/protagonist-swap-mod).
+
+- **312 audited story characters** (84 female, 228 male) verified directly against live `CPedModelInfo +0x294` & `default_look`, complete with exact outfit counts.
+- **In-game `F11` vertical dropdown** (controller `RB + D-Pad Right`) with search, category filters (`All`, `Featured`, `Female`, `Male`, `10+ Outfits`), mouse wheel/click support, and outfit selector (`[` / `]`).
+- **Pause Menu > Mod Settings integration** via `bbc_mods.dll` C-ABI SDK, with clean hook chaining compatible with VISF / VICBBE.
+- **Live bidirectional `swap_places`**: when switching from character **A** to **B** (or disabling the swap), world NPCs of **A** previously disguised as the protagonist are restored back to their original look immediately.
+- **Clothing merge (`lucia_clothes`) & `=` naked toggle** preserved for same-gender swaps, with cross-gender hair/clothing isolation.
+
+---
+
+## License & Credits
+
+Licensed under **GNU General Public License v3.0 or later** (see [LICENSE](LICENSE)).
+
+- **[Cosatal/Mandy-love](https://github.com/Cosatal/Mandy-love)** & **[Sweet-Victory/protagonist-swap-mod](https://github.com/Sweet-Victory/protagonist-swap-mod)**: upstream protagonist-swap engine, outfit composer, and `swap_places` hooks (GPL-3.0).
+- **Darner (`callhook`)** by TrustNo1 and contributors: inline hook mechanism.
+- **Menyoo DX12 3.1.0 (`names.json`)** (MIT): `cs_*` character model key catalog.
+- **KLVS & Z-ROX**: wearable/identity item classification tables in `source/src/zrox.rs` (GPL-3.0-or-later, see `source/NOTICE-Z-ROX.md`).
+- **[Modmee Character Editor](https://github.com/Modmee/modmee-character-editor)** (GPL-3.0): clothing-merge & naked-toggle design ported to Rust.
+- **[fxceless/bbc-mods](https://github.com/fxceless/bbc-mods)**: Pause Menu Mod Settings C-ABI SDK.

@@ -19,8 +19,11 @@ mod exports;
 mod hook;
 mod look_items;
 mod mem;
+mod mod_settings;
 mod roster;
+mod sdk;
 mod settings;
+mod ui;
 mod wears;
 mod zrox;
 
@@ -45,7 +48,7 @@ use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
 use windows_sys::Win32::System::Threading::{CreateMutexW, CreateThread, GetCurrentProcess, GetCurrentProcessId};
 
 
-const VERSION: &str = "alpha 2.0 (Mandy-only build: Mandy in place of Lucia, no menu)";
+const VERSION: &str = "1.4.0 (312 全量实测角色・精准男女分类与套数 + 互换实时还原)";
 
 /// The game this is for: game_scarlett_master.exe of the Xbox version 1.0.2.1, by its PE header.
 const GAME_MACHINE: u16 = 0x8664;
@@ -73,7 +76,7 @@ pub unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _reserved: *
         }
         // One copy per process: installed twice (winmm.dll and a VISE plugin, say), the second
         // stays off instead of hooking the game a second time.
-        let name: Vec<u16> = format!("Local\\MandyLove-{}", GetCurrentProcessId()).encode_utf16().chain([0]).collect();
+        let name: Vec<u16> = format!("Local\\ViCharSwap-{}", GetCurrentProcessId()).encode_utf16().chain([0]).collect();
         let mutex = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
         if !mutex.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
             log("another copy of the mod is already running in this game: this one stays off");
@@ -114,9 +117,9 @@ pub unsafe extern "C" fn vise_plugin_init(_host: *const c_void, info: *mut ViseP
         size: std::mem::size_of::<VisePluginInfo>() as u32,
         abi_major: 1,
         abi_minor: 1,
-        name: view("mandy-love"),
+        name: view("vi-char-swap"),
         version: view(VERSION),
-        author: view("Cosatal, from Sweet-Victory's Protagonist Swap Mod"),
+        author: view("Local custom build (based on Cosatal/Mandy-love & Sweet-Victory)"),
     };
     log("loaded by VISE as a plugin");
     0 // VISE_OK
@@ -238,8 +241,21 @@ unsafe extern "system" fn worker(_: *mut c_void) -> u32 {
     // memory took over a minute and changed only copies the game does not dress her from (seen
     // on 2026-12-05); look 14's plain skin comes as its own look 15, by the game's composer, in
     // a later version.
-    // Mandy-only build: no F5 menu; protagonist-swap.ini is the only switch.
-    let _ = installed;
+    if installed {
+        // Register native Pause Menu > 模组设置 > 角色替换 tab (retry briefly if bbc_mods.dll loads slightly later)
+        let mut registered = false;
+        for _ in 0..40 {
+            if mod_settings::register_all() {
+                registered = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if !registered {
+            log("mod_settings: bbc_mods.dll SDK not present; using F11 overlay menu only");
+        }
+        let _ = std::thread::Builder::new().name("vi-char-swap-ui".into()).spawn(ui::run);
+    }
 
     // From now on: the settings file, read again every second.
     loop {

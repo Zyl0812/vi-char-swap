@@ -1,14 +1,16 @@
 @echo off
-rem Installs Mandy Love. Drag your runner's folder (or its exe) onto this script, or run it and paste the path.
-rem It finds the right way in, in this order:
-rem   1. VISE installed there (vise_core.dll): copies mod\mandy-love.asi into its plugins folder (any runner VISE supports);
-rem   2. a larp runner (larp.exe: LarpCity, CNF, GIMZZY/Causeway, larp-amd...): copies mod\winmm.dll next to larp.exe;
-rem   3. Darner (darner.exe): copies mod\mandy-love.asi as mandy-love.dll into %LOCALAPPDATA%\darner\mods.
-rem Nothing else is changed. To remove the mod, read "Removing the mod" in README.md first.
+rem Installs VI Character Swap (vi-char-swap.asi).
+rem Drag your runner's folder (or its exe) onto this script, or double-click and paste the path.
+rem Detection order:
+rem   1. VODKA (vodka.exe): copies vi-char-swap.asi into its mods\ folder
+rem   2. VISE (vise_core.dll): copies vi-char-swap.asi into its plugins\ folder
+rem   3. larp (larp.exe): copies vi-char-swap.asi as winmm.dll next to larp.exe
+rem   4. Darner (darner.exe): copies vi-char-swap.asi as vi-char-swap.dll into %LOCALAPPDATA%\darner\mods
 setlocal
-set "MOD=%~dp0mod"
-if not exist "%MOD%\winmm.dll" goto nofile
-if not exist "%MOD%\mandy-love.asi" goto nofile
+set "SRC="
+if exist "%~dp0vi-char-swap.asi" set "SRC=%~dp0vi-char-swap.asi"
+if not defined SRC if exist "%~dp0dist\vi-char-swap.asi" set "SRC=%~dp0dist\vi-char-swap.asi"
+if not defined SRC goto nofile
 
 set "WHERE=%~1"
 if not defined WHERE goto ask
@@ -16,10 +18,9 @@ goto find
 
 :ask
 echo.
-echo Where is your runner? Paste the path of its folder (the one with its exe, or its bin folder)
-echo and press Enter. You can also drag the folder onto this script instead.
+echo Paste the path of your runner folder (or drag it onto this script) and press Enter:
 echo.
-set /p "WHERE=runner folder: "
+set /p "WHERE=Runner folder: "
 if not defined WHERE goto nowhere
 
 :find
@@ -27,22 +28,30 @@ set "WHERE=%WHERE:"=%"
 if /i "%WHERE:~-4%"==".exe" for %%F in ("%WHERE%") do set "WHERE=%%~dpF"
 if "%WHERE:~-1%"=="\" set "WHERE=%WHERE:~0,-1%"
 
-rem 1. VISE, beside the runner's exe (CNF and GIMZZY have it in bin\).
+rem 1. VODKA native mods\ folder
+for %%D in ("%WHERE%" "%WHERE%\bin-vodka" "%WHERE%\bin") do if exist "%%~D\vodka.exe" (
+    if not exist "%%~D\mods" mkdir "%%~D\mods"
+    copy /y "%SRC%" "%%~D\mods\vi-char-swap.asi" >nul || goto nocopy
+    set "DONE=%%~D\mods\vi-char-swap.asi"
+    set "HOW=in VODKA's mods folder"
+    goto done
+)
+rem 2. VISE plugins\ folder
 for %%D in ("%WHERE%" "%WHERE%\bin") do if exist "%%~D\vise_core.dll" (
     if not exist "%%~D\plugins" mkdir "%%~D\plugins"
-    copy /y "%MOD%\mandy-love.asi" "%%~D\plugins\mandy-love.asi" >nul || goto nocopy
-    set "DONE=%%~D\plugins\mandy-love.asi"
+    copy /y "%SRC%" "%%~D\plugins\vi-char-swap.asi" >nul || goto nocopy
+    set "DONE=%%~D\plugins\vi-char-swap.asi"
     set "HOW=as a VISE plugin"
     goto done
 )
-rem 2. A larp runner.
+rem 3. larp winmm.dll proxy
 for %%D in ("%WHERE%" "%WHERE%\bin") do if exist "%%~D\larp.exe" (
-    copy /y "%MOD%\winmm.dll" "%%~D\winmm.dll" >nul || goto nocopy
+    copy /y "%SRC%" "%%~D\winmm.dll" >nul || goto nocopy
     set "DONE=%%~D\winmm.dll"
     set "HOW=as winmm.dll next to larp.exe"
     goto done
 )
-rem 3. Darner: its mods folder (DARNER_HOME if set).
+rem 4. Darner mods\ folder
 for %%D in ("%WHERE%" "%WHERE%\bin") do if exist "%%~D\darner.exe" (
     set "MODS=%LOCALAPPDATA%\darner\mods"
     if defined DARNER_HOME set "MODS=%DARNER_HOME%\mods"
@@ -52,8 +61,8 @@ goto nowhere
 
 :darner
 if not exist "%MODS%" mkdir "%MODS%"
-copy /y "%MOD%\mandy-love.asi" "%MODS%\mandy-love.dll" >nul || goto nocopy
-set "DONE=%MODS%\mandy-love.dll"
+copy /y "%SRC%" "%MODS%\vi-char-swap.dll" >nul || goto nocopy
+set "DONE=%MODS%\vi-char-swap.dll"
 set "HOW=in Darner's mods folder"
 goto done
 
@@ -62,33 +71,31 @@ echo.
 echo Installed %HOW%:
 echo   %DONE%
 echo.
-echo Start the game as usual: Lucia is Mandy. The log, protagonist-swap.log, is next to that file.
+echo Launch the game and press F11 (or RB + D-Pad Right) to open the character dropdown.
 echo.
 pause
 exit /b 0
 
 :nofile
 echo.
-echo The mod files are not next to this script (mod\winmm.dll and mod\mandy-love.asi).
-echo Download or unzip the whole repository first, then run this again from that folder.
+echo Could not find vi-char-swap.asi next to this script or in dist\.
+echo Build from source with .\build-and-deploy.ps1 or download a Release ZIP first.
 echo.
 pause
 exit /b 1
 
 :nowhere
 echo.
-if defined WHERE echo No runner this script knows was found there:
-if defined WHERE echo   %WHERE%
-if not defined WHERE echo No folder was given.
-echo It looks for VISE (vise_core.dll), larp.exe or darner.exe, in that folder or its bin folder.
-echo Other runners: install VISE (github.com/letilav0/VISE) into the runner first, then run this again.
+if defined WHERE echo No supported runner was found in: %WHERE%
+if not defined WHERE echo No folder was provided.
+echo Looks for vodka.exe, vise_core.dll, larp.exe, or darner.exe.
 echo.
 pause
 exit /b 1
 
 :nocopy
 echo.
-echo Could not copy the mod there. If the game is running, close it and run this again.
+echo Could not copy the file. Close the game if it is running and try again.
 echo.
 pause
 exit /b 1

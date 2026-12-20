@@ -1,12 +1,13 @@
 [package]
-name = "protagonist-swap"
-version = "0.8.0"
+name = "vi-char-swap"
+version = "1.0.0"
 edition = "2021"
-description = "Protagonist Swap Mod: Lucia or Jason plays as a side character (standalone DLL)"
+description = "GTA VI Multi-Character Swap Mod (all 312 known characters + Chinese F5 menu, forked from Cosatal/Mandy-love)"
 license = "GPL-3.0-or-later"
 publish = false
 
 [lib]
+name = "vi_char_swap"
 crate-type = ["cdylib"]
 
 [dependencies]

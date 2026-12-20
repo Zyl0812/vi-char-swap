@@ -40,6 +40,9 @@ const BUCKET: usize = 0x58;
 const NO_MODEL: u32 = 0x3f_ffff;
 
 const LOCAL_PLAYER: usize = 0x0ab5_6e38;
+const PED_POOL: usize = 0x0abb_6918;
+const ENT_KIND_OFF: usize = 0x30;
+const MI_KEY64_OFF: usize = 0x60;
 /// The make-the-player routine: `push rsi; push rdi; push rbx; sub rsp, 0x1c0`.
 const CREATE_PLAYER: usize = 0x0267_38d0;
 const CREATE_PLAYER_PROLOGUE: [u8; 10] = [0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0xC0, 0x01, 0x00, 0x00];
@@ -126,6 +129,21 @@ pub const READY: usize = 1;
 pub const NO_LOOKS: usize = 2;
 pub const NOT_FOUND: usize = 3;
 
+/// A world NPC ped tracked for `swap_places` (so we can both swap an already-spawned NPC into the
+/// lead's look and cleanly restore the previous NPC back to its own original look when switching A -> B).
+#[derive(Clone, Copy)]
+struct TrackedPed {
+    ped: u64,
+    vtable: u64,
+    gen_val: u32,
+    record: usize,
+    number: u32,
+    orig_look: [u8; 16],
+}
+
+/// Story NPC peds seen passing through `outfit_entered` in their own genuine look this session.
+static WORLD_NPCS: Mutex<Vec<TrackedPed>> = Mutex::new(Vec::new());
+
 /// One of the two leads, and what is known of the character they wear.
 pub struct Lead {
     index: usize,
@@ -170,6 +188,8 @@ pub struct Lead {
     skin_made: AtomicBool,
     skin_stale: AtomicBool,
     skin_retry: AtomicUsize,
+    /// Timestamp of the last character switch, used to ignore stale outfits from the previous character.
+    swapped_at: Mutex<Option<std::time::Instant>>,
     /// What the every-frame hook last acted on: the character's key, the look, whether off.
     seen: Mutex<Option<(u64, usize, bool)>>,
     /// "Lucia's clothes" (Mandy Love): an outfit of Lucia's own (her body in it) put on the
@@ -209,6 +229,16 @@ pub struct Lead {
     chosen: Mutex<Pieces>,
     merge_busy: AtomicBool,
     merge_said: Mutex<Vec<(u32, u32)>>,
+    /// World NPC peds currently disguised as this lead by `swap_places`, so switching A -> B (or
+    /// turning `swap_places` / mod off) immediately restores A back to A's own original look.
+    swapped_peds: Mutex<Vec<TrackedPed>>,
+    /// The original look of an NPC ped just intercepted in `build_entered` (`ped == 0`), matched
+    /// milliseconds later in `outfit_entered` once the live `ped` pointer is known.
+    pending_built_orig: Mutex<Option<(usize, u32, [u8; 16], std::time::Instant)>>,
+    /// Deferred restore retries for NPCs whose original outfit files needed a moment to load.
+    restore_retry: Mutex<Vec<(TrackedPed, std::time::Instant, u8)>>,
+    /// Previous tick's `settings::swap_places()` value, to react live to toggling the option.
+    swap_places_seen: AtomicBool,
 }
 
 impl Lead {
@@ -238,6 +268,7 @@ impl Lead {
             skin_made: AtomicBool::new(false),
             skin_stale: AtomicBool::new(false),
             skin_retry: AtomicUsize::new(0),
+            swapped_at: Mutex::new(None),
             seen: Mutex::new(None),
             merge_states: Mutex::new(Vec::new()),
             merge_made: Mutex::new(Vec::new()),
@@ -252,15 +283,49 @@ impl Lead {
             chosen: Mutex::new(Vec::new()),
             merge_busy: AtomicBool::new(false),
             merge_said: Mutex::new(Vec::new()),
+            swapped_peds: Mutex::new(Vec::new()),
+            pending_built_orig: Mutex::new(None),
+            restore_retry: Mutex::new(Vec::new()),
+            swap_places_seen: AtomicBool::new(true),
         }
     }
 }
 
 static LEADS: [Lead; settings::LEADS] = [Lead::new(0, "Lucia", LUCIA_KEY), Lead::new(1, "Jason", JASON_KEY)];
 
-/// How many looks the mod adds to those of the character a lead is to wear: Vicki's base skin.
+/// How many looks the mod adds to those of the character a lead is to wear: Vicki's / Mandy's base skin.
 pub fn extra_looks(lead: usize) -> usize {
     usize::from(matches!(settings::character(lead).key, VICKI_KEY | MANDY_KEY))
+}
+
+/// Number of own looks discovered for the character `lead` is wearing (`0` if not loaded yet).
+pub fn looks(lead: usize) -> usize {
+    LEADS.get(lead).map_or(0, |l| l.looks.load(Relaxed))
+}
+
+/// Load status for the character `lead` is wearing (`NOT_YET`, `READY`, `NO_LOOKS`, `NOT_FOUND`).
+pub fn status(lead: usize) -> usize {
+    LEADS.get(lead).map_or(NOT_YET, |l| l.status.load(Relaxed))
+}
+
+/// Which lead (`0` Lucia, `1` Jason) the player is currently controlling, if known.
+pub fn active_lead() -> Option<usize> {
+    let player = local_player();
+    if player < 0x1_0000 {
+        return None;
+    }
+    let model = mem::u64(player as usize + 0x20)?;
+    for lead in &LEADS {
+        if !lead.known() {
+            continue;
+        }
+        let own = lead.record.load(Relaxed) as u64;
+        let alt = if lead.body_theirs() { lead.other_record.load(Relaxed) as u64 } else { 0 };
+        if (own != 0 && model == own) || (alt != 0 && model == alt) {
+            return Some(lead.index);
+        }
+    }
+    None
 }
 
 fn at(rva: usize) -> usize {
@@ -306,6 +371,102 @@ fn lookup(key: u64) -> Option<Model> {
 
 fn local_player() -> u64 {
     mem::u64(at(LOCAL_PLAYER)).unwrap_or(0)
+}
+
+/// If `ped` is currently a live `CPed` in the game's ped pool, returns its pool generation value.
+/// Safe against freed/reused slots and non-pool dummy peds.
+fn ped_pool_gen(ped: u64) -> Option<u32> {
+    let ped = ped as usize;
+    if ped < 0x1_0000 {
+        return None;
+    }
+    let pool = mem::u64(at(PED_POOL))? as usize;
+    if pool < 0x1_0000 {
+        return None;
+    }
+    let items = mem::u64(pool)? as usize;
+    let stride = mem::u32(pool + 8)? as usize;
+    let count = mem::u32(pool + 0x0C)? as usize;
+    let gen_ptr = mem::u64(pool + 0x28)? as usize;
+    let mask = mem::u32(pool + 0x30)?;
+    if items < 0x1_0000 || gen_ptr < 0x1_0000 || stride == 0 || ped < items {
+        return None;
+    }
+    let off = ped - items;
+    if off % stride != 0 {
+        return None;
+    }
+    let idx = off / stride;
+    if idx >= count {
+        return None;
+    }
+    let g = mem::u32(gen_ptr + idx * 4)?;
+    if (mask & !g) == 0 && mem::u8(ped + ENT_KIND_OFF) == Some(3) {
+        Some(g)
+    } else {
+        None
+    }
+}
+
+fn ped_still_matches(tp: &TrackedPed) -> bool {
+    tp.ped >= 0x1_0000
+        && tp.vtable >= 0x1_0000
+        && tp.ped != local_player()
+        && ped_pool_gen(tp.ped) == Some(tp.gen_val)
+        && mem::u64(tp.ped as usize) == Some(tp.vtable)
+        && mem::u64(tp.ped as usize + 0x20) == Some(tp.record as u64)
+}
+
+fn has_outfit_record(look: &[u8; 16]) -> bool {
+    let record_of: OutfitRecordOf = unsafe { std::mem::transmute(at(OUTFIT_RECORD_OF)) };
+    let rec = unsafe { record_of(look.as_ptr()) } as usize;
+    rec >= 0x1_0000 && mem::u64(rec + 0x3d8).is_some()
+}
+
+fn read_look12(appearance: u64) -> Option<[u8; 16]> {
+    let mut out = [0u8; 16];
+    if mem::bytes(appearance as usize, &mut out[..12]) && out[..8] != [0u8; 8] {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+/// Records a story NPC seen in its own genuine default look (`kind == 4`, `filed == model wardrobe`)
+/// so live `swap_places` can both swap it into a lead and restore it later without scanning pools.
+fn note_world_npc(ped: u64, record: usize, appearance: u64) {
+    if ped < 0x1_0000 || record < 0x1_0000 || appearance < 0x1_0000 || ped == local_player() {
+        return;
+    }
+    if !mem::u8(appearance as usize + 8).is_some_and(|k| k & 0xf == 4) {
+        return;
+    }
+    let Some(wardrobe) = mem::u32(record + RECORD_WARDROBE).filter(|&w| w != 0) else { return };
+    if mem::u32(appearance as usize + 4) != Some(wardrobe) {
+        return;
+    }
+    let Some(key64) = mem::u64(record + MI_KEY64_OFF).filter(|&k| k != 0) else { return };
+    if !crate::roster::ALL.iter().any(|c| c.2 == key64) {
+        return;
+    }
+    let Some(gen_val) = ped_pool_gen(ped) else { return };
+    let Some(vtable) = mem::u64(ped as usize).filter(|&v| v >= 0x1_0000) else { return };
+    let Some(orig_look) = read_look12(appearance) else { return };
+    let number = lookup(key64).map_or(NO_MODEL, |m| m.number);
+    let tp = TrackedPed { ped, vtable, gen_val, record, number, orig_look };
+    if let Ok(mut list) = WORLD_NPCS.lock() {
+        if let Some(slot) = list.iter_mut().find(|x| x.ped == ped) {
+            *slot = tp;
+        } else {
+            if list.len() >= 64 {
+                list.retain(ped_still_matches);
+                if list.len() >= 64 {
+                    list.remove(0);
+                }
+            }
+            list.push(tp);
+        }
+    }
 }
 
 type DefaultLook = unsafe extern "C" fn(*mut u8, u32, u32);
@@ -475,7 +636,39 @@ impl Lead {
         true
     }
 
-    /// Asks the game to dress the player (if a ped of this lead's model) in `look` at once.
+    /// Clears cached merged/naked/chosen looks when switching character or restoring the original lead.
+    fn clear_merged(&self) {
+        self.merge_current.store(0, Relaxed);
+        self.naked.store(false, Relaxed);
+        self.naked_look.store(0, Relaxed);
+        self.naked_retry.store(0, Relaxed);
+        if let Ok(mut r) = self.merge_redo.lock() {
+            *r = None;
+        }
+        if let Ok(mut b) = self.merge_base.lock() {
+            b.clear();
+        }
+        // Clear chosen hair/makeup from the previous character so it never leaks onto the next character.
+        if let Ok(mut c) = self.chosen.lock() {
+            c.clear();
+        }
+    }
+
+    fn note_swapped(&self) {
+        if let Ok(mut t) = self.swapped_at.lock() {
+            *t = Some(std::time::Instant::now());
+        }
+    }
+
+    fn recently_swapped(&self) -> bool {
+        self.swapped_at
+            .lock()
+            .ok()
+            .and_then(|t| *t)
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(4))
+    }
+
+    /// Asks the game to dress the controlled player (if a ped of this lead's model) in `look` at once.
     fn dress_player(&self, look: usize, what: &str) -> bool {
         let player = local_player();
         let model = mem::u64(player as usize + 0x20);
@@ -544,6 +737,8 @@ impl Lead {
                 new
             }
         };
+        self.clear_merged();
+        self.note_swapped();
         let look = self.look.load(Relaxed);
         // SAFETY: the 16 bytes of ours for this lead's look, written on the game's own thread.
         unsafe { std::ptr::copy_nonoverlapping(new.as_ptr(), look as *mut u8, 12) };
@@ -685,12 +880,16 @@ impl Lead {
 
     /// The lead as the game has them again, at once: dressed in their own default look.
     fn take_off(&self) {
+        self.clear_merged();
+        self.note_swapped();
         let own = self.own_look.load(Relaxed);
         if !self.known() || own == 0 {
+            self.restore_swapped_peds(0);
             return;
         }
         ask_files(self.number.load(Relaxed) as u32, own);
         self.dress_player(own, "their own default look");
+        self.restore_swapped_peds(0);
     }
 
     /// Has the game load the look's files for the lead's model if this session has not yet.
@@ -837,9 +1036,16 @@ impl Lead {
                     }
                 }
                 let bodiless = pieces.is_some() && of > 0 && !hers && !has_body && !on_merged;
-                // Its clothes on the character's body; the worn look alone (the base skin: no clothes
-                // at all) only if that cannot be made.
-                if bodiless && self.index == 0 {
+                // Only merge a bodiless outfit if we have an established base for THIS character
+                // and didn't just switch from another NPC (otherwise the previous NPC's leftover
+                // hair/accessories get glued onto the new character, e.g. Shirley Baker's hair on Cal).
+                let has_merge_base = self.merge_base.lock().is_ok_and(|b| !b.is_empty());
+                if bodiless
+                    && self.index == 0
+                    && has_merge_base
+                    && !self.recently_swapped()
+                    && !settings::other_kind(0, settings::character_index(0))
+                {
                     if let Some(look) = self.clothes_merged(appearance, true) {
                         return Some(look);
                     }
@@ -899,7 +1105,13 @@ impl Lead {
     /// `rebuilt`: an outfit the game put together on such a look (it holds the character's body
     /// and may hold Lucia's hair back, seen 2026-12-08): made again the same way.
     fn clothes_merged(&self, appearance: u64, rebuilt: bool) -> Option<u64> {
-        if self.index != 0 || self.merge_hold.load(Relaxed) || !settings::lucia_clothes() || settings::wardrobe(0) == Wardrobe::Off {
+        // Never merge Lucia's female clothes/hair onto a male / cross-gender character (e.g. Cal).
+        if self.index != 0
+            || self.merge_hold.load(Relaxed)
+            || !settings::lucia_clothes()
+            || settings::wardrobe(0) == Wardrobe::Off
+            || settings::other_kind(0, settings::character_index(0))
+        {
             return None;
         }
         let (id, filed) = (mem::u32(appearance as usize)?, mem::u32(appearance as usize + 4)?);
@@ -1171,6 +1383,143 @@ impl Lead {
         Some(own)
     }
 
+    /// "Swap places": remembers a live NPC ped disguised as this lead so it can be restored
+    /// back to its own original look when the lead switches to another character or turns off.
+    fn remember_swapped_ped(&self, ped: u64, record: usize, number: u32, orig_look: [u8; 16]) {
+        if ped < 0x1_0000 || record < 0x1_0000 || ped == local_player() || orig_look[..8] == [0u8; 8] {
+            return;
+        }
+        let Some(gen_val) = ped_pool_gen(ped) else { return };
+        let Some(vtable) = mem::u64(ped as usize).filter(|&v| v >= 0x1_0000) else { return };
+        if mem::u64(ped as usize + 0x20) != Some(record as u64) {
+            return;
+        }
+        let tp = TrackedPed { ped, vtable, gen_val, record, number, orig_look };
+        if let Ok(mut list) = self.swapped_peds.lock() {
+            if let Some(existing) = list.iter_mut().find(|x| x.ped == ped) {
+                // Keep the original look if it's still the same live ped of the same model.
+                if existing.record == record && existing.gen_val == gen_val {
+                    existing.vtable = vtable;
+                } else {
+                    *existing = tp;
+                }
+            } else {
+                if list.len() >= 64 {
+                    list.retain(ped_still_matches);
+                    if list.len() >= 64 {
+                        list.remove(0);
+                    }
+                }
+                list.push(tp);
+            }
+        }
+    }
+
+    /// Attempts to restore one previously-swapped NPC ped back to its own original look.
+    /// Returns `true` if restored or no longer alive; `false` if a deferred retry is warranted.
+    fn restore_one_ped(&self, tp: &TrackedPed, allow_ask_files: bool) -> bool {
+        if !ped_still_matches(tp) {
+            return true;
+        }
+        // Never overwrite an NPC that either lead is currently using for swap_places
+        // (also cancels stale deferred retries if the user switched back to this character).
+        if LEADS.iter().any(|l| l.played() && l.other_record.load(Relaxed) == tp.record) {
+            return true;
+        }
+        if has_outfit_record(&tp.orig_look) {
+            if self.dress_at(tp.ped, tp.orig_look.as_ptr() as usize, "swap places: restored original look") {
+                return true;
+            }
+        }
+        if tp.number != NO_MODEL {
+            let (fallback, under) = look_of(tp.number, 0);
+            if under != 0 && has_outfit_record(&fallback) {
+                if self.dress_at(tp.ped, fallback.as_ptr() as usize, "swap places: restored default look") {
+                    return true;
+                }
+            }
+            if allow_ask_files {
+                let leaked: &'static mut [u8; 16] = Box::leak(Box::new(tp.orig_look));
+                ask_files(tp.number, leaked.as_ptr() as usize);
+                say(format_args!(
+                    "swap places: asked for original look's files for restored NPC model {} (ped {:#x})",
+                    tp.number, tp.ped
+                ));
+                return false;
+            }
+        }
+        false
+    }
+
+    /// Restores all world NPC peds previously disguised as this lead whose model record is not
+    /// `keep_record` (pass `0` to restore all). Must be called on the game thread (`tick`).
+    fn restore_swapped_peds(&self, keep_record: usize) {
+        let to_restore: Vec<TrackedPed> = {
+            let Ok(mut list) = self.swapped_peds.lock() else { return };
+            let mut out = Vec::new();
+            list.retain(|tp| {
+                if keep_record != 0 && tp.record == keep_record {
+                    true
+                } else {
+                    out.push(*tp);
+                    false
+                }
+            });
+            out
+        };
+        if to_restore.is_empty() {
+            return;
+        }
+        let mut retries = Vec::new();
+        for tp in to_restore {
+            if !self.restore_one_ped(&tp, true) && ped_still_matches(&tp) {
+                retries.push((tp, std::time::Instant::now() + std::time::Duration::from_millis(600), 2u8));
+            }
+        }
+        if !retries.is_empty() {
+            if let Ok(mut q) = self.restore_retry.lock() {
+                q.extend(retries);
+            }
+        }
+    }
+
+    /// If any story NPC matching the character this lead *now* plays as is already standing in the
+    /// world (seen earlier this session), swap them into this lead's look immediately as well.
+    fn swap_live_npcs_for_current(&self) {
+        if !self.played() {
+            return;
+        }
+        let target_record = self.other_record.load(Relaxed);
+        let target_number = self.other_number.load(Relaxed) as u32;
+        let own = self.own_look.load(Relaxed);
+        if target_record == 0 || own == 0 {
+            return;
+        }
+        let candidates: Vec<TrackedPed> = {
+            let Ok(list) = WORLD_NPCS.lock() else { return };
+            list.iter().copied().filter(|tp| tp.record == target_record).collect()
+        };
+        if candidates.is_empty() {
+            return;
+        }
+        let mut asked = false;
+        for mut tp in candidates {
+            if !ped_still_matches(&tp) {
+                continue;
+            }
+            if !asked {
+                self.stand_in_files();
+                asked = true;
+            }
+            if tp.number == NO_MODEL {
+                tp.number = target_number;
+            }
+            if self.dress_at(tp.ped, own, "swap places: live NPC dressed as lead") {
+                self.remember_swapped_ped(tp.ped, tp.record, tp.number, tp.orig_look);
+            }
+        }
+    }
+
     /// "Swap places": has the game load the lead's own look's files for the character's model,
     /// once a session.
     fn stand_in_files(&self) {
@@ -1215,8 +1564,36 @@ static PLACES_SAID: AtomicU64 = AtomicU64::new(0);
 fn swap_in(lead: &Lead, regs: &mut Regs, what: &str, ped: u64) {
     let appearance = regs.rdx;
     let stand_in = lead.stand_in(appearance);
+    let other_record = lead.other_record.load(Relaxed);
+    let other_number = lead.other_number.load(Relaxed) as u32;
     if stand_in.is_some() {
         lead.stand_in_files();
+        if let Some(orig_look) = read_look12(appearance) {
+            if ped == 0 {
+                if let Ok(mut pending) = lead.pending_built_orig.lock() {
+                    *pending = Some((other_record, other_number, orig_look, std::time::Instant::now()));
+                }
+            } else {
+                lead.remember_swapped_ped(ped, other_record, other_number, orig_look);
+            }
+        }
+    } else if ped != 0 && appearance >= 0x1_0000 {
+        // Follow-up `outfit_entered` milliseconds after `build_entered` already replaced the look
+        // with the lead's own look: pair the live ped pointer with the stashed original look.
+        let own = lead.own_look.load(Relaxed);
+        if own != 0 && mem::u32(appearance as usize + 4) == mem::u32(own + 4) {
+            let stashed = lead.pending_built_orig.lock().ok().and_then(|mut p| {
+                let take = p.as_ref().is_some_and(|(rec, _, _, at)| {
+                    *rec == other_record && at.elapsed() < std::time::Duration::from_secs(5)
+                });
+                if take { p.take().map(|(_, num, look, _)| (num, look)) } else { None }
+            });
+            let (num, orig_look) = stashed.unwrap_or_else(|| {
+                let (fallback, _) = if other_number != NO_MODEL { look_of(other_number, 0) } else { ([0u8; 16], 0) };
+                (other_number, fallback)
+            });
+            lead.remember_swapped_ped(ped, other_record, num, orig_look);
+        }
     }
     if PLACES_SAID.fetch_add(1, Relaxed) < 3000 {
         let who = settings::character(lead.index).name;
@@ -1422,6 +1799,10 @@ unsafe extern "C" fn outfit_entered(regs: *mut Regs) {
             }
             return;
         }
+        // Record story NPCs seen in their own genuine look so live `swap_places` can swap/restore them.
+        if let Some(rec) = record {
+            note_world_npc(regs.rcx, rec as usize, regs.rdx);
+        }
         // "Swap places": a ped of the character a lead plays as.
         if let Some(lead) = record.and_then(|r| LEADS.iter().find(|l| l.played() && r != 0 && l.other_record.load(Relaxed) as u64 == r)) {
             let ped = regs.rcx;
@@ -1564,6 +1945,18 @@ unsafe extern "C" fn create_entered(_regs: *mut Regs) {
         if let Ok(mut c) = lead.chosen.lock() {
             c.clear();
         }
+        if let Ok(mut t) = lead.swapped_at.lock() {
+            *t = None;
+        }
+        if let Ok(mut s) = lead.swapped_peds.lock() {
+            s.clear();
+        }
+        if let Ok(mut p) = lead.pending_built_orig.lock() {
+            *p = None;
+        }
+        if let Ok(mut r) = lead.restore_retry.lock() {
+            r.clear();
+        }
         // "Swap places": the lead's own look for the character's model, asked for at once too.
         lead.stand_in_asked.store(false, Relaxed);
         lead.body_asked.store(false, Relaxed);
@@ -1583,6 +1976,9 @@ unsafe extern "C" fn create_entered(_regs: *mut Regs) {
     if let Ok(mut said) = GUARDED.lock() {
         said.clear();
     }
+    if let Ok(mut npcs) = WORLD_NPCS.lock() {
+        npcs.clear();
+    }
 }
 
 /// The key that switches "Naked" on and off: `=` (the OEM plus key, `=` on AZERTY and QWERTY).
@@ -1594,6 +1990,9 @@ static NAKED_KEY_DOWN: AtomicBool = AtomicBool::new(false);
 fn naked_key(lead: &Lead) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    if crate::ui::picking() || crate::ui::capturing() {
+        return;
+    }
     // SAFETY: plain Win32 queries.
     let down = unsafe { GetAsyncKeyState(NAKED_KEY) } as u16 & 0x8000 != 0;
     if NAKED_KEY_DOWN.swap(down, Relaxed) || !down {
@@ -1668,6 +2067,40 @@ unsafe extern "C" fn tick(_regs: *mut Regs) {
                 lead.dress_again(ped, vtable, look, "the Lucia's-clothes look, again (its files loaded by now)");
             }
         }
+        // Deferred retries to restore previously swapped NPCs once their original files finish loading.
+        let due_restores: Vec<(TrackedPed, u8)> = lead
+            .restore_retry
+            .lock()
+            .ok()
+            .map(|mut q| {
+                let now_t = std::time::Instant::now();
+                let mut due = Vec::new();
+                q.retain(|(tp, at, left)| {
+                    if now_t >= *at {
+                        due.push((*tp, *left));
+                        false
+                    } else {
+                        true
+                    }
+                });
+                due
+            })
+            .unwrap_or_default();
+        for (tp, left) in due_restores {
+            if !lead.restore_one_ped(&tp, false) && left > 1 && ped_still_matches(&tp) {
+                if let Ok(mut q) = lead.restore_retry.lock() {
+                    q.push((tp, std::time::Instant::now() + std::time::Duration::from_millis(800), left - 1));
+                }
+            }
+        }
+        // React live when `swap_places` is toggled on/off while playing as the same character.
+        let sp_now = settings::swap_places();
+        let sp_prev = lead.swap_places_seen.swap(sp_now, Relaxed);
+        if sp_prev && !sp_now {
+            lead.restore_swapped_peds(0);
+        } else if !sp_prev && sp_now && lead.played() {
+            lead.swap_live_npcs_for_current();
+        }
         let key = settings::character(lead.index).key;
         let now = (key, settings::look(lead.index), settings::restore() || key == 0);
         let before = {
@@ -1689,6 +2122,8 @@ unsafe extern "C" fn tick(_regs: *mut Regs) {
             say(format_args!("{} now plays as {who}, look {}", lead.name, now.1));
             if lead.wearing() {
                 lead.put_on();
+                lead.restore_swapped_peds(lead.other_record.load(Relaxed));
+                lead.swap_live_npcs_for_current();
             } else {
                 // The character cannot be worn: not left in the one before.
                 lead.take_off();
@@ -1715,16 +2150,17 @@ pub fn install(base: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the bytes at every hook's place are as this game build has them (the runtime may
-/// still be setting the code up right after the image appears).
+/// Whether the bytes at every hook's place are ready (either clean stock bytes or already hooked
+/// by another compatible mod such as `bbc_mods.dll` that we can chain onto cleanly).
 pub fn code_ready(base: usize) -> bool {
     let check = |rva: usize, bytes: &[u8]| {
-        let mut b = vec![0u8; bytes.len()];
-        mem::bytes(base + rva, &mut b) && b == bytes
+        let len = bytes.len().max(14);
+        let mut b = vec![0u8; len];
+        mem::bytes(base + rva, &mut b) && hook::is_entry_or_hook(&b, bytes)
     };
     let call = |site: usize, target: usize| {
         let mut b = [0u8; 5];
-        mem::bytes(base + site, &mut b) && hook::is_call_to(&b, base + site, base + target)
+        mem::bytes(base + site, &mut b) && hook::is_call_or_hook(&b, base + site, base + target)
     };
     check(APPLY_OUTFIT, &APPLY_OUTFIT_PROLOGUE)
         && check(BUILD_PED, &BUILD_PED_PROLOGUE)

@@ -52,6 +52,39 @@ pub fn is_call_to(code: &[u8], site: usize, target: usize) -> bool {
         && (site as i64 + 5 + i64::from(i32::from_le_bytes([code[1], code[2], code[3], code[4]]))) as usize == target
 }
 
+/// Decodes a 5-byte relative `call` (`0xE8`) or `jmp` (`0xE9`) target.
+fn decode_rel32(code: &[u8], site: usize, opcode: u8) -> Option<usize> {
+    if code.len() >= 5 && code[0] == opcode {
+        let rel = i32::from_le_bytes([code[1], code[2], code[3], code[4]]);
+        Some((site as i64 + 5 + i64::from(rel)) as usize)
+    } else {
+        None
+    }
+}
+
+/// Decodes an indirect 14-byte `jmp qword ptr [rip+0]; <u64>` (`FF 25 00 00 00 00 <u64>`).
+fn decode_jmp_abs(code: &[u8]) -> Option<usize> {
+    if code.len() >= 14 && code[0..6] == [0xFF, 0x25, 0, 0, 0, 0] {
+        Some(u64::from_le_bytes([
+            code[6], code[7], code[8], code[9], code[10], code[11], code[12], code[13],
+        ]) as usize)
+    } else {
+        None
+    }
+}
+
+/// Whether the bytes at a function entry match the clean `prologue` OR an existing detour (`E9` or `FF 25`).
+pub fn is_entry_or_hook(code: &[u8], prologue: &[u8]) -> bool {
+    (code.len() >= prologue.len() && &code[..prologue.len()] == prologue)
+        || (code.len() >= 5 && code[0] == 0xE9)
+        || decode_jmp_abs(code).is_some()
+}
+
+/// Whether the 5 bytes at `site` are either `call target` OR a chained `call` detour (`0xE8`).
+pub fn is_call_or_hook(code: &[u8], site: usize, target: usize) -> bool {
+    is_call_to(code, site, target) || decode_rel32(code, site, 0xE8).is_some()
+}
+
 /// The thunk: saves, calls `before`, restores, runs `replaced`, jumps to `resume`.
 fn before_thunk(before: usize, replaced: &[u8], resume: usize) -> Vec<u8> {
     let mut c = vec![0x9C, 0x50, 0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53];
@@ -147,15 +180,22 @@ pub struct Patch {
     pub what: &'static str,
 }
 
-/// The patch that redirects the `call target` at `site` to a thunk running `before`. With
-/// `skippable`, `before` may leave the call out: it sets `Regs::rax` to 0 for the call to be made,
-/// or to the value the caller is to see in its place.
+/// The patch that redirects the `call target` at `site` to a thunk running `before`.
+/// Chains cleanly if another mod (such as `bbc_mods.dll`) already redirected the `call` (`0xE8`).
 pub fn redirect_call(site: usize, target: usize, before: Before, skippable: bool, what: &'static str) -> Result<Patch, String> {
     let mut found = [0u8; 5];
-    if !crate::mem::bytes(site, &mut found) || !is_call_to(&found, site, target) {
-        return Err(format!("{what}: bytes at {site:#x} are {found:02x?}, not a call to {target:#x}"));
+    if !crate::mem::bytes(site, &mut found) {
+        return Err(format!("{what}: cannot read bytes at {site:#x}"));
     }
-    let mut code = before_thunk(before as usize, &[], target);
+    let next_target = if is_call_to(&found, site, target) {
+        target
+    } else if let Some(prev) = decode_rel32(&found, site, 0xE8) {
+        crate::log(&format!("{what}: chaining onto existing call hook at {site:#x} -> {prev:#x}"));
+        prev
+    } else {
+        return Err(format!("{what}: bytes at {site:#x} are {found:02x?}, not a call to {target:#x}"));
+    };
+    let mut code = before_thunk(before as usize, &[], next_target);
     if skippable {
         let at = code.len() - 14;
         code.splice(at..at, [0x48, 0x85, 0xC0, 0x74, 0x01, 0xC3]); // test rax, rax; jz +1; ret
@@ -166,18 +206,40 @@ pub fn redirect_call(site: usize, target: usize, before: Before, skippable: bool
     Ok(Patch { at: site, expected: found.to_vec(), new: call, what })
 }
 
-/// The patch that turns the entry `entry`, whose first bytes must be `prologue` (whole,
-/// position-independent instructions, at least 5 bytes), into a jump to a thunk running `before`.
+/// The patch that turns the entry `entry` into a jump to a thunk running `before`.
+/// Accepts either the clean `prologue` OR an existing `E9` / `FF 25` detour placed by another mod
+/// (chaining cleanly so both hooks run in sequence).
 pub fn hook_entry(entry: usize, prologue: &[u8], before: Before, what: &'static str) -> Result<Patch, String> {
-    let mut found = vec![0u8; prologue.len()];
-    if !crate::mem::bytes(entry, &mut found) || found != prologue {
-        return Err(format!("{what}: bytes at {entry:#x} are {found:02x?}, expected {prologue:02x?}"));
+    let read_len = prologue.len().max(14);
+    let mut found = vec![0u8; read_len];
+    if !crate::mem::bytes(entry, &mut found) {
+        return Err(format!("{what}: cannot read bytes at {entry:#x}"));
     }
-    let thunk = place(entry, &before_thunk(before as usize, prologue, entry + prologue.len()))?;
-    let mut jump = vec![0xE9];
-    jump.extend(rel32(entry + 5, thunk)?);
-    jump.resize(prologue.len(), 0x90);
-    Ok(Patch { at: entry, expected: prologue.to_vec(), new: jump, what })
+    if &found[..prologue.len()] == prologue {
+        let thunk = place(entry, &before_thunk(before as usize, prologue, entry + prologue.len()))?;
+        let mut jump = vec![0xE9];
+        jump.extend(rel32(entry + 5, thunk)?);
+        jump.resize(prologue.len(), 0x90);
+        return Ok(Patch { at: entry, expected: prologue.to_vec(), new: jump, what });
+    }
+    if let Some(prev) = decode_rel32(&found, entry, 0xE9) {
+        crate::log(&format!("{what}: chaining onto existing E9 hook at {entry:#x} -> {prev:#x}"));
+        let thunk = place(entry, &before_thunk(before as usize, &[], prev))?;
+        let mut jump = vec![0xE9];
+        jump.extend(rel32(entry + 5, thunk)?);
+        return Ok(Patch { at: entry, expected: found[..5].to_vec(), new: jump, what });
+    }
+    if let Some(prev) = decode_jmp_abs(&found) {
+        crate::log(&format!("{what}: chaining onto existing FF25 hook at {entry:#x} -> {prev:#x}"));
+        let thunk = place(entry, &before_thunk(before as usize, &[], prev))?;
+        let mut jump = vec![0xFF, 0x25, 0, 0, 0, 0];
+        jump.extend((thunk as u64).to_le_bytes());
+        return Ok(Patch { at: entry, expected: found[..14].to_vec(), new: jump, what });
+    }
+    Err(format!(
+        "{what}: bytes at {entry:#x} are {:02x?}, expected {prologue:02x?} or detour",
+        &found[..prologue.len()]
+    ))
 }
 
 #[repr(C, align(16))]
@@ -283,4 +345,48 @@ fn other_threads() -> Vec<HANDLE> {
         CloseHandle(snap);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chaining_recognizes_clean_e9_ff25_and_e8() {
+        let prologue = [0x48, 0x89, 0x5C, 0x24, 0x08, 0x57];
+        assert!(is_entry_or_hook(&prologue, &prologue));
+        let e9 = [0xE9, 0x10, 0x00, 0x00, 0x00, 0x90];
+        assert!(is_entry_or_hook(&e9, &prologue));
+        assert_eq!(decode_rel32(&e9, 0x1000, 0xE9), Some(0x1015));
+
+        let mut ff25 = [0u8; 14];
+        ff25[..6].copy_from_slice(&[0xFF, 0x25, 0, 0, 0, 0]);
+        ff25[6..14].copy_from_slice(&0x7FF7_1234_5678u64.to_le_bytes());
+        assert!(is_entry_or_hook(&ff25, &prologue));
+        assert_eq!(decode_jmp_abs(&ff25), Some(0x7FF7_1234_5678));
+
+        let e8 = [0xE8, 0xFB, 0xFF, 0xFF, 0xFF]; // call site+0
+        assert!(is_call_or_hook(&e8, 0x2000, 0x3000));
+        assert_eq!(decode_rel32(&e8, 0x2000, 0xE8), Some(0x2000));
+    }
+
+    #[test]
+    fn roster_contains_all_known_characters_for_both_leads() {
+        let lucia = crate::settings::roster(0);
+        let jason = crate::settings::roster(1);
+        assert_eq!(crate::roster::ALL.len(), 312);
+        assert_eq!(lucia.len(), 314); // Lucia + 312 story chars + Jason
+        assert_eq!(jason.len(), 314); // Jason + 312 story chars + Lucia
+        assert_eq!(lucia[0].key, 0);
+        assert_eq!(jason[0].key, 0);
+        assert_eq!(crate::roster::ALL.iter().filter(|c| c.3 == b'f').count(), 84);
+        assert_eq!(crate::roster::ALL.iter().filter(|c| c.3 == b'm').count(), 228);
+        assert_eq!(crate::roster::ALL.iter().filter(|c| c.3 == b'?').count(), 0);
+        assert!(crate::roster::ALL.iter().all(|c| c.4 >= 1));
+        assert!(crate::roster::ALL.iter().any(|c| c.0 == "andy" && c.3 == b'f' && c.4 == 10));
+        assert!(lucia.iter().any(|c| c.id == "mandy"));
+        assert!(lucia.iter().any(|c| c.id == "vicki"));
+        assert!(lucia.iter().any(|c| c.id == "baelux"));
+        assert!(jason.iter().any(|c| c.id == "raul"));
+    }
 }

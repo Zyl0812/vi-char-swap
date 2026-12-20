@@ -1,1 +1,10 @@
 source/target/
+dist/
+mod/
+*.asi
+*.dll
+*.pdb
+*.log
+protagonist-swap.ini
+roster-audit.csv
+roster-audit.trigger
