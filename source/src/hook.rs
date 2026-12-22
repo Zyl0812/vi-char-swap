@@ -19,7 +19,8 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEM_FREE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ,
-    PAGE_EXECUTE_READWRITE, PAGE_READWRITE, VirtualAlloc, VirtualProtect, VirtualQuery,
+    PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_READWRITE, VirtualAlloc, VirtualProtect,
+    VirtualQuery,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, OpenThread, ResumeThread,
@@ -304,8 +305,13 @@ unsafe fn write_code(p: &Patch) -> Result<(), String> {
         return Err(format!("{}: the bytes at {:#x} changed before they were written", p.what, p.at));
     }
     let mut old = 0;
-    // SAFETY: the game's code range of this patch.
-    if unsafe { VirtualProtect(p.at as _, p.new.len(), PAGE_EXECUTE_READWRITE, &mut old) } == 0 {
+    // SAFETY: the game's code range of this patch. Fall back to PAGE_EXECUTE_WRITECOPY for
+    // runtime mappings under VODKA/Darner that reject PAGE_EXECUTE_READWRITE.
+    let writable = unsafe {
+        VirtualProtect(p.at as _, p.new.len(), PAGE_EXECUTE_READWRITE, &mut old) != 0
+            || VirtualProtect(p.at as _, p.new.len(), PAGE_EXECUTE_WRITECOPY, &mut old) != 0
+    };
+    if !writable {
         return Err(format!("{}: VirtualProtect failed", p.what));
     }
     // SAFETY: writable now; every other thread is suspended and none is inside these bytes.
@@ -374,16 +380,17 @@ mod tests {
     fn roster_contains_all_known_characters_for_both_leads() {
         let lucia = crate::settings::roster(0);
         let jason = crate::settings::roster(1);
-        assert_eq!(crate::roster::ALL.len(), 312);
-        assert_eq!(lucia.len(), 314); // Lucia + 312 story chars + Jason
-        assert_eq!(jason.len(), 314); // Jason + 312 story chars + Lucia
+        assert_eq!(crate::roster::ALL.len(), 313);
+        assert_eq!(lucia.len(), 315); // Lucia + 313 story chars + Jason
+        assert_eq!(jason.len(), 315); // Jason + 313 story chars + Lucia
         assert_eq!(lucia[0].key, 0);
         assert_eq!(jason[0].key, 0);
-        assert_eq!(crate::roster::ALL.iter().filter(|c| c.3 == b'f').count(), 84);
+        assert_eq!(crate::roster::ALL.iter().filter(|c| c.3 == b'f').count(), 85);
         assert_eq!(crate::roster::ALL.iter().filter(|c| c.3 == b'm').count(), 228);
         assert_eq!(crate::roster::ALL.iter().filter(|c| c.3 == b'?').count(), 0);
         assert!(crate::roster::ALL.iter().all(|c| c.4 >= 1));
         assert!(crate::roster::ALL.iter().any(|c| c.0 == "andy" && c.3 == b'f' && c.4 == 10));
+        assert!(crate::roster::ALL.iter().any(|c| c.0 == "samantha" && c.3 == b'f'));
         assert!(lucia.iter().any(|c| c.id == "mandy"));
         assert!(lucia.iter().any(|c| c.id == "vicki"));
         assert!(lucia.iter().any(|c| c.id == "baelux"));

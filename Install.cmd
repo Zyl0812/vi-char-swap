@@ -4,8 +4,9 @@ rem Drag your runner's folder (or its exe) onto this script, or double-click and
 rem Detection order:
 rem   1. VODKA (vodka.exe): copies vi-char-swap.asi into its mods\ folder
 rem   2. VISE (vise_core.dll): copies vi-char-swap.asi into its plugins\ folder
-rem   3. larp (larp.exe): copies vi-char-swap.asi as winmm.dll next to larp.exe
-rem   4. Darner (darner.exe): copies vi-char-swap.asi as vi-char-swap.dll into %LOCALAPPDATA%\darner\mods
+rem   3. Larp More Better (bin\larp*.exe with mods\): copies vi-char-swap.asi into mods\
+rem   4. larp / CNF (larp.exe): copies vi-char-swap.asi as winmm.dll next to larp.exe
+rem   5. Darner (darner.exe): copies vi-char-swap.asi as vi-char-swap.dll into %LOCALAPPDATA%\darner\mods
 setlocal
 set "SRC="
 if exist "%~dp0vi-char-swap.asi" set "SRC=%~dp0vi-char-swap.asi"
@@ -44,14 +45,22 @@ for %%D in ("%WHERE%" "%WHERE%\bin") do if exist "%%~D\vise_core.dll" (
     set "HOW=as a VISE plugin"
     goto done
 )
-rem 3. larp winmm.dll proxy
+rem 3. Larp More Better native mods\ folder (root has bin\larp.exe or bin\larp-*.exe)
+if exist "%WHERE%\bin\larp.exe" (
+    if not exist "%WHERE%\mods" mkdir "%WHERE%\mods"
+    copy /y "%SRC%" "%WHERE%\mods\vi-char-swap.asi" >nul || goto nocopy
+    set "DONE=%WHERE%\mods\vi-char-swap.asi"
+    set "HOW=in Larp More Better's mods folder"
+    goto done
+)
+rem 4. larp / CNF winmm.dll proxy
 for %%D in ("%WHERE%" "%WHERE%\bin") do if exist "%%~D\larp.exe" (
     copy /y "%SRC%" "%%~D\winmm.dll" >nul || goto nocopy
     set "DONE=%%~D\winmm.dll"
     set "HOW=as winmm.dll next to larp.exe"
     goto done
 )
-rem 4. Darner mods\ folder
+rem 5. Darner mods\ folder
 for %%D in ("%WHERE%" "%WHERE%\bin") do if exist "%%~D\darner.exe" (
     set "MODS=%LOCALAPPDATA%\darner\mods"
     if defined DARNER_HOME set "MODS=%DARNER_HOME%\mods"
@@ -71,7 +80,7 @@ echo.
 echo Installed %HOW%:
 echo   %DONE%
 echo.
-echo Launch the game and press F11 (or RB + D-Pad Right) to open the character dropdown.
+echo Launch the game and press F5 (or RB + D-Pad Right) to open the localized character menu.
 echo.
 pause
 exit /b 0

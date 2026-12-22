@@ -265,6 +265,7 @@ pub const ALL: &[(&str, &str, u64, u8, u16)] = &[
     ("runthagauntlet", "RunThaGauntlet", 0x584e_aea2_d799_d824, b'm', 3),
     ("sam_billysgang", "Sam (Billy's Gang)", 0x5d04_0bc4_a4cf_ce56, b'f', 9),
     ("sam_the_bookie", "Sam the Bookie", 0x6b95_99b1_bfd2_5c45, b'm', 8),
+    ("samantha", "Samantha", 0x5bd7_e1b0_a2ce_e580, b'f', 1),
     ("sandy", "Sandy", 0x3746_f6d0_a9f1_51e2, b'm', 3),
     ("diego_lamora", "Santiago", 0x1210_d94b_bfef_7b56, b'm', 3),
     ("santiago_lamora", "Santiago #2", 0x4263_2003_5851_f59a, b'm', 3),

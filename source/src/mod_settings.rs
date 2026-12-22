@@ -165,6 +165,24 @@ extern "C" fn set_overlay(on: bool) {
     settings::set_overlay_enabled(on);
 }
 
+extern "C" fn get_profiles_on() -> bool {
+    settings::profiles() == settings::Profiles::On
+}
+extern "C" fn set_profiles_on(on: bool) {
+    settings::set_profiles(if on {
+        settings::Profiles::On
+    } else {
+        settings::Profiles::Capture
+    });
+}
+
+extern "C" fn get_own_body() -> bool {
+    settings::own_body()
+}
+extern "C" fn set_own_body(on: bool) {
+    settings::set_own_body(on);
+}
+
 pub fn register_all() -> bool {
     if !sdk::init() {
         return false;
@@ -176,7 +194,7 @@ pub fn register_all() -> bool {
         g,
         "charswap.lucia_main",
         "露西娅：快捷主要角色",
-        "快速切换主要推荐女性角色（Mandy、Vicki、Bae-Luxe、Roxy 等）。要浏览全部 312 个角色，请退回游戏按 F11 打开竖向滚动下拉栏，选中后按 Enter 或点击确认切换。",
+        "快速切换主要推荐女性角色（Mandy、Vicki、Bae-Luxe、Roxy 等）。要浏览全部 313 个角色与头像网格，请退回游戏按 F5 打开汉化菜单。",
         vals_l_main,
         get_l_main,
         set_l_main,
@@ -185,7 +203,7 @@ pub fn register_all() -> bool {
         g,
         "charswap.lucia_look",
         "露西娅：角色服装编号",
-        "切换所选角色自身的预设服装编号（调整该项会自动关闭衣橱穿衣以固定显示此套服装；也可在 F11 下拉栏用 [ ] 键切换）。",
+        "切换所选角色自身的预设服装编号（调整该项会自动关闭衣橱穿衣以固定显示此套服装）。",
         vals_l_look,
         get_l_look,
         set_l_look,
@@ -194,7 +212,7 @@ pub fn register_all() -> bool {
         g,
         "charswap.jason_main",
         "杰森：快捷主要角色",
-        "快速切换主要推荐男性角色（Cal、Boobie Ike、Dre'Quan、Raul、Brian 等）。完整 312 角色请退回游戏按 F11 打开竖向下拉栏。",
+        "快速切换主要推荐男性角色（Cal、Boobie Ike、Dre'Quan、Raul、Brian 等）。完整 313 角色请退回游戏按 F5 打开头像网格菜单。",
         vals_j_main,
         get_j_main,
         set_j_main,
@@ -212,8 +230,8 @@ pub fn register_all() -> bool {
     sdk::register_switch(
         g,
         "charswap.live_preview",
-        "F11 竖向角色下拉栏",
-        "GTA 6 原生暂停设置页无法提供下拉栏。保持本项开启，在游戏中按 F11 即可呼出左侧 312 角色竖向滚动下拉栏，支持分类筛选、搜索、鼠标滚轮与点击，仅在按 Enter 或点击确认时才切换模型（无悬停自动加载，更稳定）。",
+        "F5 汉化头像网格菜单",
+        "保持本项开启，在游戏中按 F5（或自定义热键 / 手柄 RB+十字键右）即可打开汉化头像网格菜单，支持实时搜索、按 Tab 临时预览、独立穿搭档案与格斗动作切换。",
         get_overlay,
         set_overlay,
     );
@@ -235,9 +253,17 @@ pub fn register_all() -> bool {
     );
     sdk::register_switch(
         g,
+        "charswap.wardrobe_profiles",
+        "按角色独立保留穿搭档案",
+        "开启后切换角色再切回时自动恢复该角色之前穿的衣服（同一次游玩内有效）；关闭则仅后台记录不自动恢复。",
+        get_profiles_on,
+        set_profiles_on,
+    );
+    sdk::register_switch(
+        g,
         "charswap.lucia_wardrobe",
         "露西娅：允许衣橱与商店穿衣",
-        "开启后安全屋衣橱、理发店和服装店的衣物会穿在替换后的角色身上；关闭则锁定上方选定的服装编号。",
+        "开启后安全屋衣橱、理发店和服装店的衣物会穿在替换后的角色身上（已支持即时衣橱，换角后无需读档）。",
         get_l_wardrobe,
         set_l_wardrobe,
     );
@@ -253,9 +279,17 @@ pub fn register_all() -> bool {
         g,
         "charswap.jason_wardrobe",
         "杰森：允许衣橱与商店穿衣",
-        "开启后安全屋衣橱和商店服装会穿在杰森替换的角色身上。",
+        "开启后安全屋衣橱和商店服装会穿在杰森替换的角色身上（支持即时衣橱）。",
         get_j_wardrobe,
         set_j_wardrobe,
+    );
+    sdk::register_switch(
+        g,
+        "charswap.own_body",
+        "使用角色自身骨架（实验性）",
+        "开启并读档后角色将使用自己的真实身高与骨骼，但停用游戏衣橱且部分过场可能异常。",
+        get_own_body,
+        set_own_body,
     );
 
     crate::log("mod_settings: registered streamlined 角色替换 tab in Pause Menu > 模组设置");

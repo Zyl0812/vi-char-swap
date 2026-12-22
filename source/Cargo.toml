@@ -1,8 +1,8 @@
 [package]
 name = "vi-char-swap"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2021"
-description = "GTA VI Multi-Character Swap Mod (all 312 known characters + Chinese F5 menu, forked from Cosatal/Mandy-love)"
+description = "GTA VI Multi-Character Swap Mod (all 313 story characters + localized Chinese F5 picture-grid menu, instant wardrobe, wardrobe profiles, Body/Moves)"
 license = "GPL-3.0-or-later"
 publish = false
 
@@ -11,17 +11,24 @@ name = "vi_char_swap"
 crate-type = ["cdylib"]
 
 [dependencies]
+# Inflates the characters' portraits in the player's own game file (MIT, Zlib or Apache-2.0).
+miniz_oxide = "=0.8.9"
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
     "Win32_System_Kernel",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
+    "Win32_System_ProcessStatus",
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_System_Time",
     "Win32_Graphics_Gdi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Input_XboxController",

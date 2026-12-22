@@ -13,19 +13,30 @@
 
 #![allow(non_snake_case, static_mut_refs, clippy::missing_safety_doc)]
 
+mod bc7;
 #[allow(dead_code)]
 mod datapatch;
 mod exports;
+mod grid;
 mod hook;
+mod iat;
 mod look_items;
 mod mem;
 mod mod_settings;
+mod pics;
+mod profile;
+mod registry;
 mod roster;
 mod sdk;
 mod settings;
+mod ttdb;
 mod ui;
+mod watch;
 mod wears;
 mod zrox;
+
+#[cfg(test)]
+mod shots;
 
 use std::ffi::c_void;
 use std::io::Write;
@@ -48,7 +59,7 @@ use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
 use windows_sys::Win32::System::Threading::{CreateMutexW, CreateThread, GetCurrentProcess, GetCurrentProcessId};
 
 
-const VERSION: &str = "1.4.0 (312 全量实测角色・精准男女分类与套数 + 互换实时还原)";
+const VERSION: &str = "2.0.0 (汉化 F5 头像网格菜单 + 即时衣橱 + 穿搭档案 + 独立骨架/动作 + 313 角色)";
 
 /// The game this is for: game_scarlett_master.exe of the Xbox version 1.0.2.1, by its PE header.
 const GAME_MACHINE: u16 = 0x8664;
@@ -242,6 +253,7 @@ unsafe extern "system" fn worker(_: *mut c_void) -> u32 {
     // on 2026-12-05); look 14's plain skin comes as its own look 15, by the game's composer, in
     // a later version.
     if installed {
+        log(&iat::install());
         // Register native Pause Menu > 模组设置 > 角色替换 tab (retry briefly if bbc_mods.dll loads slightly later)
         let mut registered = false;
         for _ in 0..40 {
@@ -252,7 +264,7 @@ unsafe extern "system" fn worker(_: *mut c_void) -> u32 {
             std::thread::sleep(Duration::from_millis(100));
         }
         if !registered {
-            log("mod_settings: bbc_mods.dll SDK not present; using F11 overlay menu only");
+            log("mod_settings: bbc_mods.dll SDK not present; using F5 overlay menu only");
         }
         let _ = std::thread::Builder::new().name("vi-char-swap-ui".into()).spawn(ui::run);
     }
@@ -262,6 +274,10 @@ unsafe extern "system" fn worker(_: *mut c_void) -> u32 {
         if let Some(line) = settings::reload() {
             log(&line);
         }
+        // Return any words lent by `own_body` when due.
+        wears::body_give_back(None, true);
+        // Load/save per-character wardrobe profiles off the game's thread.
+        profile::worker_tick();
         std::thread::sleep(Duration::from_secs(1));
     }
 }
@@ -283,9 +299,10 @@ unsafe fn find_game() -> Option<usize> {
             && info.Protect & (PAGE_NOACCESS | PAGE_GUARD) == 0
             && size >= 0x1000
             && is_game_header(process, base)
-            // A copy of the file (Darner keeps one) has the same header: only the mapped image
-            // has this build's code at the hooks' places.
+            // A copy of the file (Darner/VODKA may keep one) has the same header: only the mapped
+            // writable image has this build's code at the hooks' places.
             && wears::code_ready(base)
+            && wears::hooks_writable(base)
         {
             return Some(base);
         }
